@@ -138,8 +138,9 @@ or separate ffmpeg. AVM's Update button downloads and runs the newest
 installer for you.
 
 On Windows, an RTL-SDR (or a HackRF) needs the WinUSB driver (from
-[Zadig](https://zadig.akeo.ie)) before AVM can see it. SDRplay radios
-aren't set up by the Windows installer.
+[Zadig](https://zadig.akeo.ie)) before AVM can see it. An SDRplay RSP
+needs SDRplay's API for Windows, from
+[sdrplay.com/api](https://www.sdrplay.com/api/): install it, then restart AVM.
 
 ### SDRplay RSPs
 

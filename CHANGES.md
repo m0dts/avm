@@ -3,6 +3,11 @@
 Newest first. Each release adds a section; AVM's Update button shows the
 ones newer than the version you have.
 
+## 1.1.8
+- Windows: SDRplay RSPs now work as RX radios (new, not yet tested with a radio): install SDRplay's API from sdrplay.com, then restart AVM. No need to copy sdrplay_api.dll into AVM's folder any more
+- KiwiSDR: disconnects by itself after 5 minutes, to save the Kiwi owner's (and its proxy's) bandwidth; start RX again to reconnect
+- KiwiSDR: your callsign is shown in the Kiwi's user list (instead of "AVM"), and the channel is freed as soon as RX stops
+
 ## 1.1.7
 - Raspberry Pi camera (CSI ribbon, e.g. the HQ camera or Camera Module 3) now works as a TX camera: pick "Pi camera 0" in Config, TX media; Pi cam flip there turns the picture over or mirrors it
 - TX peak reduce is now on by default (Config, Modes) and uses almost no CPU: the OFDM modes' peaks come down about 2-3 dB, and any AVM receiver decodes it just the same

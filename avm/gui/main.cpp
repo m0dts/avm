@@ -289,11 +289,38 @@ int main(int argc, char** argv) {
 #endif
     QApplication app(argc, argv);
     app.setApplicationName("avm_gui");
+#ifdef _WIN32
+    // SDRplay's own API (installed from sdrplay.com, not bundled): its folder on the
+    // PATH, so that a SoapySDR SDRplay module finds sdrplay_api.dll without a copy of
+    // it beside AVM
+    bool sdrplayApi = false;
+    {
+        QStringList dirs;
+        QSettings reg("HKEY_LOCAL_MACHINE\\SOFTWARE\\SDRplay\\Service\\API", QSettings::NativeFormat);
+        const QString inst = reg.value("Install_Dir").toString();
+        if (!inst.isEmpty()) dirs << inst + "/x64" << inst;
+        const QString pf = qEnvironmentVariable("ProgramFiles", "C:/Program Files");
+        dirs << pf + "/SDRplay/API/x64" << pf + "/SDRplay/API";
+        for (const QString& d : dirs)
+            if (QFile::exists(d + "/sdrplay_api.dll")) {
+                qputenv("PATH", qgetenv("PATH") + ";" + QDir::toNativeSeparators(d).toLocal8Bit());
+                sdrplayApi = true;
+                break;
+            }
+    }
+#endif
     {   // the Windows release: SoapySDR's radio modules beside the program (its
         // DLL is found there anyway), not wherever SoapySDR was built to look
         QString mods = QCoreApplication::applicationDirPath() + "/SoapySDR/modules0.8";
-        if (QDir(mods).exists() && qEnvironmentVariableIsEmpty("SOAPY_SDR_PLUGIN_PATH"))
-            qputenv("SOAPY_SDR_PLUGIN_PATH", QDir::toNativeSeparators(mods).toLocal8Bit());
+        if (QDir(mods).exists() && qEnvironmentVariableIsEmpty("SOAPY_SDR_PLUGIN_PATH")) {
+            QString path = QDir::toNativeSeparators(mods);
+#ifdef _WIN32
+            // the SDRplay module, if bundled: only with the API there (it can't load without)
+            const QString sp = QCoreApplication::applicationDirPath() + "/SoapySDR/sdrplay";
+            if (sdrplayApi && QFile::exists(sp + "/sdrPlaySupport.dll")) path += ";" + QDir::toNativeSeparators(sp);
+#endif
+            qputenv("SOAPY_SDR_PLUGIN_PATH", path.toLocal8Bit());
+        }
     }
     QStringList a = app.arguments();
     {   // before anything reads the settings

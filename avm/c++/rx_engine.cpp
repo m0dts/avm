@@ -541,6 +541,7 @@ struct Args {
     bool auto_invert = false;       // --auto-invert: the spectrum flipped after a while without a header
     // --input pluto: a radio through SoapySDR (sdr.h), hf_ofdm_rx.py's radio options
     std::string input = "pipe", sdr = "pluto", uri, antenna, lime_rfe;
+    std::string kiwi_user = "AVM";   // --kiwi-user: the name in a KiwiSDR's user list (the callsign)
     std::string band_gpio;   // --band-gpio: Portsdown 4's band lines (sdr::pigpio::set_band)
     double rf_freq = 0, rx_gain = 30, bandwidth = 0, ppm = 0, warmup_s = 0.75;
     bool agc = false;
@@ -1842,6 +1843,7 @@ bool parse_args(int argc, const char* const* argv, Args& a) {
         else if (k == "--rx-gain") a.rx_gain = std::atof(val().c_str());
         else if (k == "--rx-agc") a.agc = true;
         else if (k == "--pluto-uri") a.uri = val();
+        else if (k == "--kiwi-user") a.kiwi_user = val();
         else if (k == "--pluto-bandwidth") a.bandwidth = std::atof(val().c_str());
         else if (k == "--sdr-antenna") a.antenna = val();
         else if (k == "--lime-rfe") a.lime_rfe = val();
@@ -1928,7 +1930,7 @@ struct Engine {
             } else if (a.sdr == "kiwi") {  // a KiwiSDR over the network (--pluto-uri: host:port), its own rate
                 auto* k = new netradio::KiwiRxSource;
                 radio.reset(k);
-                if (!k->open(a.uri, a.rf_freq, a.rx_gain, a.gain_file, a.freq_offset_file)) {
+                if (!k->open(a.uri, a.rf_freq, a.rx_gain, a.gain_file, a.freq_offset_file, 15.0, a.kiwi_user)) {
                     avm_logf("ERROR: %s\n", k->error.c_str());
                     radio.reset();
                     return false;

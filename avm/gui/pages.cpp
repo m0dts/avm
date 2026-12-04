@@ -519,7 +519,13 @@ static QStringList radioArgs(const QString& dir, double khz, double hz, bool loO
     }
     if (s.value("band_gpio/on", false).toBool()) a << "--band-gpio" << s.value("band_gpio/codes", BAND_GPIO_DEFAULT).toString();
     // KiwiSDR: the server set in Config (Receiver), always the current one
-    if (sdr == "kiwi") a << "--pluto-uri" << s.value("kiwi_server").toString().trimmed();
+    if (sdr == "kiwi") {
+        a << "--pluto-uri" << s.value("kiwi_server").toString().trimmed();
+        // the name in the Kiwi's user list: the callsign (letters, digits, '/'; no spaces), else AVM
+        QString call = s.value("callsign").toString().trimmed().toUpper();
+        call.remove(QRegularExpression("[^A-Z0-9/]"));
+        a << "--kiwi-user" << (call.isEmpty() ? QString("AVM") : call);
+    }
     // RTL-SDR: its crystal's correction (RX page, shown with an RTL-SDR)
     if (sdr == "rtlsdr" && s.value(dir + "/ppm", 0).toDouble() != 0) a << "--sdr-ppm" << s.value(dir + "/ppm").toString();
     if (sdr == "rtlsdr" && dir == "rx") {     // and live, as it's changed

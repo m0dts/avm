@@ -312,6 +312,8 @@ public:
     static constexpr double PASSBAND_FRAC = 0.47;   // IQ passband each side, of the sample rate
     static constexpr double KEEPALIVE_S = 5.0;
     static constexpr double STALL_S = 10.0;         // nothing this long: give up (the GUI restarts RX)
+    static constexpr double SESSION_LIMIT_S = 300.0; // a session's length: then disconnected (a Kiwi's
+                                                     // bandwidth -- its proxy's -- not held for ever)
 
     bool open(const std::string& server, double freq_hz, double gain_db, const std::string& gain_file,
               const std::string& freq_offset_file, double connect_timeout_s = 15.0, const std::string& user = "AVM") {
@@ -353,11 +355,22 @@ public:
         if (!gain_file.empty()) gain_watch_.reset(new sdr::FileWatcher(gain_file, [this](double db) { set_gain(db); }));
         if (!freq_offset_file.empty())
             offset_watch_.reset(new sdr::FileWatcher(freq_offset_file, [this](double hz) { set_freq_offset(hz); }));
-        keep_ = std::thread([this] {
+        keep_ = std::thread([this, sink = log_sink()] {
+            log_sink() = sink;
+            const auto t0 = std::chrono::steady_clock::now();
             while (!stop_) {
                 for (int i = 0; i < (int)(KEEPALIVE_S * 10) && !stop_; ++i)
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                if (!stop_) send("SET keepalive");
+                if (stop_) break;
+                if (std::chrono::steady_clock::now() - t0 >= std::chrono::duration<double>(SESSION_LIMIT_S)) {
+                    avm_logf("KiwiSDR: %d-minute session limit reached -- disconnected (start RX again to reconnect)\n",
+                             (int)(SESSION_LIMIT_S / 60));
+                    limited_ = true;
+                    send_close();
+                    shut();         // the reader ends: the stream with it (RX stops)
+                    break;
+                }
+                send("SET keepalive");
             }
         });
         return true;
@@ -367,13 +380,8 @@ public:
         stop_ = true;
         gain_watch_.reset();
         offset_watch_.reset();
-        if (sock_ != BAD_SOCK) {
-#if defined(_WIN32)
-            shutdown(sock_, SD_BOTH);
-#else
-            shutdown(sock_, SHUT_RDWR);
-#endif
-        }
+        send_close();       // a WebSocket close (1000, normal): the Kiwi frees the channel at once
+        shut();
         if (reader_.joinable()) reader_.join();
         if (keep_.joinable()) keep_.join();
         if (sock_ != BAD_SOCK) { sock_close(sock_); sock_ = BAD_SOCK; }
@@ -437,7 +445,11 @@ private:
     }
     bool send_all(const char* p, size_t n) {
         while (n) {
+#ifdef MSG_NOSIGNAL
+            int k = (int)::send(sock_, p, n, MSG_NOSIGNAL);     // (the Kiwi gone: an error, not SIGPIPE)
+#else
             int k = (int)::send(sock_, p, (int)n, 0);
+#endif
             if (k <= 0) return false;
             p += k;
             n -= (size_t)k;
@@ -458,6 +470,30 @@ private:
         f.append((const char*)m, 4);
         for (size_t i = 0; i < n; ++i) f += (char)(text[i] ^ m[i % 4]);
         send_all(f.data(), f.size());
+    }
+    // a masked close frame, status 1000 (normal); once per connection
+    void send_close() {
+        if (closed_sent_.exchange(true)) return;
+        std::lock_guard<std::mutex> g(send_mu_);
+        if (sock_ == BAD_SOCK) return;
+        uint8_t m[4];
+        for (auto& b : m) b = (uint8_t)(mask_rng_() & 0xFF);
+        const uint8_t body[2] = {0x03, 0xE8};
+        std::string f;
+        f += (char)0x88;
+        f += (char)(0x80 | 2);
+        f.append((const char*)m, 4);
+        for (int i = 0; i < 2; ++i) f += (char)(body[i] ^ m[i % 4]);
+        send_all(f.data(), f.size());
+    }
+    void shut() {
+        std::lock_guard<std::mutex> g(send_mu_);
+        if (sock_ == BAD_SOCK) return;
+#if defined(_WIN32)
+        shutdown(sock_, SD_BOTH);
+#else
+        shutdown(sock_, SHUT_RDWR);
+#endif
     }
     bool exact(size_t n, std::string& out) {
         while (buf_.size() < n) {
@@ -538,11 +574,11 @@ private:
         int op;
         while (!stop_ && fail_.empty()) {
             if (!frame(op, p)) {
-                if (!stop_) avm_logf("KiwiSDR: the connection ended or sent nothing for %g s -- stopping\n", STALL_S);
+                if (!stop_ && !limited_) avm_logf("KiwiSDR: the connection ended or sent nothing for %g s -- stopping\n", STALL_S);
                 break;
             }
             if (op == 8) {
-                avm_logf("KiwiSDR closed the stream%s\n", p.size() > 2 ? (": " + p.substr(2)).c_str() : "");
+                if (!limited_) avm_logf("KiwiSDR closed the stream%s\n", p.size() > 2 ? (": " + p.substr(2)).c_str() : "");
                 break;
             }
             if ((op != 1 && op != 2) || p.size() < 3) continue;
@@ -595,7 +631,7 @@ private:
     double freq_ = 0, gain_ = 50;
     std::atomic<double> offset_{0};
     sock_t sock_ = BAD_SOCK;
-    std::atomic<bool> stop_{false};
+    std::atomic<bool> stop_{false}, limited_{false}, closed_sent_{false};
     std::thread reader_, keep_;
     std::mutex mu_, send_mu_;
     std::condition_variable cv_;

@@ -11,6 +11,8 @@
 #   SoapySDR.dll + the radio modules (SoapySDR\modules0.8: Pluto, Lime,
 #     HackRF, RTL-SDR, Airspy, Airspy HF+) and their DLLs, from the conda-forge
 #     environment the Python installer made (%LOCALAPPDATA%\AVM\env, or -SoapyEnv),
+#   SoapySDR\sdrplay\sdrPlaySupport.dll (third_party\sdrplay: built by
+#     third_party\sdrplay\build.bat; used only with SDRplay's API installed),
 #   VERSION;
 # and makes dist\AVM-setup.exe of it (Inno Setup 6, avm_setup.iss) -- the asset
 # install_avm_windows.ps1 downloads from the GitHub release.
@@ -75,6 +77,15 @@ while ($queue.Count) {
 foreach ($d in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") {
     if ((Test-Path "$bin\$d") -and -not (Test-Path "$out\$d")) { Copy-Item "$bin\$d" $out }
 }
+# SDRplay: SoapySDRPlay3's module (MSVC-built against this SoapySDR, kept in
+# third_party\sdrplay), in its own folder -- loaded by AVM only when SDRplay's
+# API (not bundled: the user installs it from sdrplay.com) is on the PC
+$spMod = Join-Path $gui "third_party\sdrplay\sdrPlaySupport.dll"
+$haveSdrplay = Test-Path $spMod
+if ($haveSdrplay) {
+    New-Item -ItemType Directory -Force "$out\SoapySDR\sdrplay" | Out-Null
+    Copy-Item $spMod "$out\SoapySDR\sdrplay\"
+} else { Write-Warning "no $spMod -- the release will have no SDRplay support" }
 
 # ---- licences: AVM's own (GPL-3.0), and every bundled component's, with
 # THIRD-PARTY.txt saying what each is, its licence and where its source is
@@ -131,6 +142,11 @@ $third += [pscustomobject]@{ Name = "Qt"; Version = $qtVer; Licence = "LGPL-3.0 
 $third += [pscustomobject]@{ Name = "FFmpeg (LGPL build, BtbN)"; Version = $ffVer; Licence = "LGPL-2.1+ (LICENSES\ffmpeg)"; Source = "https://github.com/BtbN/FFmpeg-Builds ; https://ffmpeg.org/download.html" }
 $third += [pscustomobject]@{ Name = "Codec2"; Version = ""; Licence = "LGPL-2.1 (LICENSES\codec2)"; Source = "https://github.com/drowe67/codec2" }
 $third += [pscustomobject]@{ Name = "Opus (built into avm_gui.exe)"; Version = ""; Licence = "BSD (LICENSES\opus)"; Source = "https://opus-codec.org/" }
+if ($haveSdrplay) {
+    New-Item -ItemType Directory -Force "$lic\soapysdrplay3" | Out-Null
+    Copy-Item (Join-Path $gui "third_party\sdrplay\LICENSE.txt") "$lic\soapysdrplay3\"
+    $third += [pscustomobject]@{ Name = "SoapySDRPlay3 (SoapySDR\sdrplay)"; Version = (Get-Content (Join-Path $gui "third_party\sdrplay\VERSION") -ErrorAction SilentlyContinue) -join ""; Licence = "MIT (LICENSES\soapysdrplay3)"; Source = "https://github.com/pothosware/SoapySDRPlay3" }
+}
 $third += [pscustomobject]@{ Name = "miniaudio (built into avm_gui.exe)"; Version = ""; Licence = "public domain / MIT-0"; Source = "https://miniaud.io/" }
 $third += [pscustomobject]@{ Name = "MinGW-w64 GCC runtime (libstdc++, libgcc, winpthreads)"; Version = ""; Licence = "GPL-3.0 with the GCC Runtime Library Exception; MIT / BSD (LICENSES\mingw-runtime)"; Source = "https://www.mingw-w64.org/" }
 $txt = @("AVM -- Audio Video Modem $(Get-Content (Join-Path $avm 'VERSION'))",
@@ -140,6 +156,7 @@ $txt = @("AVM -- Audio Video Modem $(Get-Content (Join-Path $avm 'VERSION'))",
          "This package also contains the following components, each under its own licence",
          "(texts in LICENSES\). Their source code is available from the addresses below.",
          "RTL-SDR on Windows also needs the WinUSB driver for the dongle (Zadig, https://zadig.akeo.ie).",
+         "SDRplay radios also need SDRplay's own API (not included), from https://www.sdrplay.com/api/ .",
          "")
 foreach ($t in $third | Sort-Object Name) {
     $txt += "$($t.Name) $($t.Version)".Trim()

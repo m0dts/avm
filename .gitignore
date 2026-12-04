@@ -17,3 +17,4 @@ avm/gui/third_party/codec2/
 __pycache__/
 avm/gui_logs/
 avm/BRANCH
+avm/gui/third_party/sdrplay/src/
