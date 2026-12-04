@@ -139,7 +139,7 @@ installer for you.
 
 On Windows, an RTL-SDR (or a HackRF) needs the WinUSB driver (from
 [Zadig](https://zadig.akeo.ie)) before AVM can see it. An SDRplay RSP
-needs SDRplay's API for Windows, from
+needs SDRplay's API for Windows, version 3.15, from
 [sdrplay.com/api](https://www.sdrplay.com/api/): install it, then restart AVM.
 
 ### SDRplay RSPs

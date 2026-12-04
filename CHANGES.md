@@ -4,7 +4,7 @@ Newest first. Each release adds a section; AVM's Update button shows the
 ones newer than the version you have.
 
 ## 1.1.8
-- Windows: SDRplay RSPs now work as RX radios (new, not yet tested with a radio): install SDRplay's API from sdrplay.com, then restart AVM. No need to copy sdrplay_api.dll into AVM's folder any more
+- Windows: SDRplay RSPs now work as RX radios (new, not yet tested with a radio): install SDRplay's API version 3.15 from sdrplay.com (update it if yours is older), then restart AVM. No need to copy sdrplay_api.dll into AVM's folder any more
 - KiwiSDR: disconnects by itself after 5 minutes, to save the Kiwi owner's (and its proxy's) bandwidth; start RX again to reconnect
 - KiwiSDR: your callsign is shown in the Kiwi's user list (instead of "AVM"), and the channel is freed as soon as RX stops
 
