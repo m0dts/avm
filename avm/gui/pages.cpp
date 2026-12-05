@@ -1937,6 +1937,7 @@ void TxPage::doToggleRun() {
                         guiLog("MEDIA", l);
                         if (l.startsWith("ERROR")) status_->setText(l);
                         Notices::get().addIfError("TX media", l);
+                        if (l.startsWith("WARNING: ")) Notices::get().add("TX media", l.mid(9));   // (the camera's mode)
                         // the microphone unplugged (media_tx.cpp): TX stops, as for the radio
                         if ((l.startsWith("ERROR: the audio input stopped") || l.startsWith("ERROR: the stream stopped")) && running()) {
                             stop();

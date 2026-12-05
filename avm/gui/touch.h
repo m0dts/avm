@@ -31,6 +31,9 @@ public:
     TouchListDialog(const QString& title, const QStringList& items, const QString& current, QWidget* parent,
                     std::function<QStringList()> refresh = nullptr);
     QString result() const { return result_; }
+    // optional: rows with a delete button (onDelete called, the row removed)
+    std::function<bool(const QString&)> deletable;
+    std::function<void(const QString&)> onDelete;
 private slots:
     void searchDone(const QStringList& items, int n);
 private:
@@ -40,6 +43,7 @@ private:
     QPushButton* refreshBtn_ = nullptr;
     std::function<QStringList()> refresh_;
     QString current_, result_;
+    QStringList shown_;
     int search_ = 0;
 };
 
@@ -59,6 +63,7 @@ protected:
     void resizeEvent(QResizeEvent* e) override;
     virtual QString shown(const QString& v) const { return v; }    // the text for a value
     void showText();
+    virtual void prepare(TouchListDialog&) {}    // (a subclass: the list's extra rows' behaviour)
 private:
     void pick();
     QString title_, value_;
@@ -170,7 +175,9 @@ signals:
     void radioChanged(const QString& driver, const QString& uri);
 protected:
     QString shown(const QString& v) const override;
+    void prepare(TouchListDialog& d) override;
 private:
+    void addPlutoIp();
     QString driver_, uri_;
 };
 

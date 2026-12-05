@@ -3,6 +3,12 @@
 Newest first. Each release adds a section; AVM's Update button shows the
 ones newer than the version you have.
 
+## 1.1.9
+- PlutoSDR by IP address: "+ Add Pluto IP..." at the bottom of the RX and TX radio lists; added Plutos stay in both lists, with a delete button on their row
+- Windows camera: AVM asks the camera for its mode closest to the picture it sends (less CPU than its default, often 1080p); if the camera refuses, its default is used instead, with a warning
+- Windows camera: a warning if the camera only offers pictures far bigger than needed (it works, but uses more CPU)
+- Camera won't open: the warning now says why (FFmpeg's own reason), lists the cameras Windows has, and suggests the usual fixes (another program using it, Windows' camera privacy setting, a renamed camera)
+
 ## 1.1.8
 - Windows: SDRplay RSPs now work as RX radios: install SDRplay's API version 3.15 from sdrplay.com (update it if yours is older), then restart AVM. No need to copy sdrplay_api.dll into AVM's folder any more
 - KiwiSDR: disconnects by itself after 5 minutes, to save the Kiwi owner's (and its proxy's) bandwidth; start RX again to reconnect

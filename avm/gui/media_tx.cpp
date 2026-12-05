@@ -174,6 +174,9 @@ bool MediaTx::start(const MediaTxConfig& c, OutFn out, LogFn log) {
 #ifdef _WIN32
             in.format = "dshow";
             in.url = "video=" + (c.video_device.empty() ? std::string("Integrated Camera") : c.video_device);
+            in.want_w = W;      // (the camera's closest mode asked for: capture.cpp)
+            in.want_h = H;
+            in.want_fps = c.fps;
 #else
           if (isPiCamera(c.video_device)) {
             // a Raspberry Pi camera (CSI ribbon): libcamera's, not a plain V4L2 device -- the

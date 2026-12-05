@@ -32,6 +32,10 @@ struct CaptureInput {
                                                 // its own timestamps unusable)
     bool wait_key = true;                       // (reconnect) the picture from the first keyframe: false for
                                                 // MJPEG (the Pi camera's rpicam-vid), every frame whole
+    // a Windows camera (dshow): the picture wanted -- the camera's own mode closest to it
+    // (the smallest at least this big) asked for, and its default if it refuses that
+    int want_w = 0, want_h = 0;
+    double want_fps = 0;
 };
 
 class Capture {
@@ -50,7 +54,9 @@ private:
     std::thread th_;
     std::atomic<bool> stop_{false}, running_{false};
     void run(CaptureInput in, FrameFn frame, LogFn log, FrameFn audio);
-    bool session(const CaptureInput& in, const FrameFn& frame, const LogFn& log, const FrameFn& audio, bool quiet);
+    bool session(const CaptureInput& in, const FrameFn& frame, const LogFn& log, const FrameFn& audio, bool quiet,
+                 bool last = true);
+    bool opened_ = false;     // (the last session got its input open)
 };
 
 }  // namespace avm

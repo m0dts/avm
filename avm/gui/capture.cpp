@@ -1,6 +1,11 @@
 #include "capture.h"
 
 #include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <memory>
+#include <map>
+#include <regex>
 #include <chrono>
 #include <cmath>
 #include <vector>
@@ -31,13 +36,135 @@ static std::string av_err(int e) {
     return b;
 }
 
+// FFmpeg's own messages while an input opens, on this thread: why a camera
+// couldn't be opened (dshow's "Could not run graph", "Could not find video
+// device", ...), for the error line -- FFmpeg's error code alone says little
+static thread_local std::vector<std::string>* t_ffmsgs = nullptr;
+static thread_local int t_fflevel = AV_LOG_WARNING;     // (a camera's modes listed: AV_LOG_INFO)
+static void ff_log(void* avcl, int level, const char* fmt, va_list vl) {
+    if (t_ffmsgs && level <= t_fflevel && t_ffmsgs->size() < (t_fflevel > AV_LOG_WARNING ? 400u : 12u)) {
+        char b[512];
+        va_list c;
+        va_copy(c, vl);
+        vsnprintf(b, sizeof b, fmt, c);
+        va_end(c);
+        std::string s(b);
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+        if (!s.empty() && (t_ffmsgs->empty() || t_ffmsgs->back() != s)) t_ffmsgs->push_back(s);
+    }
+    if (level <= AV_LOG_ERROR) av_log_default_callback(avcl, level, fmt, vl);   // (stderr: errors only, as before)
+}
+struct FfMessages {     // collects them for its lifetime
+    std::vector<std::string> m;
+    FfMessages() { t_ffmsgs = &m; }
+    ~FfMessages() { t_ffmsgs = nullptr; }
+    std::string text() const {
+        std::string s;
+        for (const auto& l : m) {
+            if (s.size() + l.size() > 320) break;
+            s += (s.empty() ? "" : "; ") + l;
+        }
+        return s;
+    }
+    bool has(const char* t) const {
+        for (const auto& l : m) if (l.find(t) != std::string::npos) return true;
+        return false;
+    }
+};
+
 static void register_devices() {
     static bool done = false;
     if (!done) {
         avdevice_register_all();
-        av_log_set_level(AV_LOG_ERROR);   // not its per-frame notes on stderr
+        av_log_set_level(AV_LOG_INFO);   // (ff_log: only errors reach stderr; the rest collected while opening)
+        av_log_set_callback(ff_log);
         done = true;
     }
+}
+
+// a Windows camera's modes (FFmpeg's dshow list_options): its sizes, frame rates
+// and formats -- the one closest to w x h (the smallest at least that big, else
+// the biggest), as dshow options; note: what was picked, and a warning if it's far bigger
+struct CamMode { std::string key, val; int w, h; double fps; std::string fps_s; };
+// FFmpeg's list: "pixel_format=nv12" / "vcodec=mjpeg", then its "min s=WxH fps=F max s=WxH
+// fps=F" -- on the same line or the next, as FFmpeg's versions print it
+static std::vector<CamMode> dshow_parse(const std::vector<std::string>& lines) {
+    static const std::regex fmtRe(R"((vcodec|pixel_format)=(\S+))");
+    static const std::regex sizeRe(R"(min s=(\d+)x(\d+) fps=([\d.]+) max s=(\d+)x(\d+) fps=([\d.]+))");
+    std::vector<CamMode> modes;
+    std::string key, val;
+    for (const auto& l : lines) {
+        std::smatch m;
+        if (std::regex_search(l, m, fmtRe)) { key = m[1].str(); val = m[2].str(); }
+        if (key.empty() || !std::regex_search(l, m, sizeRe)) continue;
+        // (min and max the same size, as cameras list them: one mode per line; else its max)
+        modes.push_back({key, val, std::stoi(m[4].str()), std::stoi(m[5].str()), std::stod(m[6].str()), m[6].str()});
+    }
+    return modes;
+}
+static std::map<std::string, std::string> dshow_choose(const std::vector<CamMode>& modes, int w, int h, double fps,
+                                                       std::string& note, bool& tooBig);
+static std::map<std::string, std::string> dshow_pick(const std::string& url, int w, int h, double fps, std::string& note,
+                                                     bool& tooBig) {
+    std::vector<CamMode> modes;
+    {
+        FfMessages ff;
+        t_fflevel = AV_LOG_INFO;
+        const AVInputFormat* ifmt = av_find_input_format("dshow");
+        AVDictionary* o = nullptr;
+        av_dict_set(&o, "list_options", "true", 0);
+        AVFormatContext* fc = nullptr;
+        if (ifmt && avformat_open_input(&fc, url.c_str(), const_cast<AVInputFormat*>(ifmt), &o) >= 0) avformat_close_input(&fc);
+        av_dict_free(&o);
+        t_fflevel = AV_LOG_WARNING;
+        modes = dshow_parse(ff.m);
+    }
+    return dshow_choose(modes, w, h, fps, note, tooBig);
+}
+static std::map<std::string, std::string> dshow_choose(const std::vector<CamMode>& modes, int w, int h, double fps,
+                                                       std::string& note, bool& tooBig) {
+    if (modes.empty()) { note = "its modes couldn't be listed: its default used"; return {}; }
+    const CamMode* best = nullptr;
+    auto better = [&](const CamMode& a, const CamMode& b) {     // a over b
+        const bool ab = a.w >= w && a.h >= h, bb = b.w >= w && b.h >= h;
+        if (ab != bb) return ab;                                  // big enough first
+        const long long aa = (long long)a.w * a.h, ba = (long long)b.w * b.h;
+        if (aa != ba) return ab ? aa < ba : aa > ba;              // then the smallest such (else the biggest)
+        const bool af = a.fps >= fps, bf = b.fps >= fps;
+        if (af != bf) return af;                                  // fast enough
+        if ((a.key == "pixel_format") != (b.key == "pixel_format")) return a.key == "pixel_format";   // raw: no decoding
+        return a.fps < b.fps;
+    };
+    for (const auto& m : modes) if (!best || better(m, *best)) best = &m;
+    char b[200];
+    snprintf(b, sizeof b, "%dx%d %s %g fps (of %d modes; AVM needs %dx%d)", best->w, best->h, best->val.c_str(), best->fps,
+             (int)modes.size(), w, h);
+    note = b;
+    tooBig = (long long)best->w * best->h > 4LL * w * h && best->w * best->h > 1280 * 720;
+    if (best->w < w || best->h < h) note += ", smaller than needed: scaled up";
+    return {{best->key, best->val}, {"video_size", std::to_string(best->w) + "x" + std::to_string(best->h)}, {"framerate", best->fps_s}};
+}
+
+// a camera that wouldn't open: what FFmpeg said, the cameras there are, and the usual causes
+static std::string camera_help(const CaptureInput& in, const FfMessages& ff) {
+    std::string s;
+    if (!ff.m.empty()) s += " -- FFmpeg: " + ff.text();
+    if (in.format == "dshow") {
+        std::vector<std::string> cams = Capture::devices("dshow", true);
+        std::string list;
+        for (const auto& c : cams) list += (list.empty() ? "" : ", ") + c;
+        s += " -- Windows' cameras: " + (list.empty() ? std::string("none found") : list);
+        if (ff.has("Could not find video device") || ff.has("Could not enumerate"))
+            s += ". Pick the camera again in Config, TX media (its name may have changed)";
+        else if (ff.has("Could not set video options") || ff.has("video_size"))
+            s += ". The camera doesn't offer the picture size or frame rate asked for";
+        else
+            s += ". Close any other program using the camera (Teams, Zoom, a browser, the Camera app), and check "
+                 "Windows Settings, Privacy & security, Camera: \"Let desktop apps access your camera\" must be On";
+    } else if (in.format == "v4l2") {
+        s += ". Check the camera is plugged in and not in use by another program";
+    }
+    return s;
 }
 
 void Capture::start(const CaptureInput& in, FrameFn frame, LogFn log, FrameFn audio) {
@@ -151,6 +278,26 @@ static bool open_decoder(Decode& D, AVFormatContext* fmt, std::string& err, bool
 
 void Capture::run(CaptureInput in, FrameFn frame, LogFn log, FrameFn audio) {
     register_devices();
+    if (in.format == "dshow" && in.video && in.want_w > 0 && !in.reconnect) {
+        // a Windows camera: the mode closest to the picture wanted; its default if it refuses that
+        std::string note;
+        bool tooBig = false;
+        auto opts = dshow_pick(in.url, in.want_w, in.want_h, in.want_fps, note, tooBig);
+        if (stop_) return;
+        if (!opts.empty()) {
+            log("[video] camera mode: " + note);
+            if (tooBig)
+                log("WARNING: the camera's smallest picture is far bigger than AVM needs (" + note +
+                    "): it works, but uses more CPU");
+            CaptureInput tryIn = in;
+            for (const auto& kv : opts) tryIn.options[kv.first] = kv.second;
+            if (session(tryIn, frame, log, audio, false, false) || opened_ || stop_) return;
+            log("WARNING: the camera refused " + opts["video_size"] + " at " + opts["framerate"] +
+                " fps -- trying its default mode instead");
+        } else log("[video] camera: " + note);
+        session(in, frame, log, audio, false);
+        return;
+    }
     if (!in.reconnect) { session(in, frame, log, audio, false); return; }
     // a stream: opened again whenever it ends (the sender stopped, the link broke) --
     // a listener waits for the sender to call again
@@ -165,8 +312,12 @@ void Capture::run(CaptureInput in, FrameFn frame, LogFn log, FrameFn audio) {
 }
 
 // one opening of the input, read until it ends; true if it gave any frames
-bool Capture::session(const CaptureInput& in, const FrameFn& frame, const LogFn& log, const FrameFn& audio, bool quiet) {
+bool Capture::session(const CaptureInput& in, const FrameFn& frame, const LogFn& log, const FrameFn& audio, bool quiet,
+                      bool last) {
     Pipeline P;
+    opened_ = false;
+    const bool camera = in.video && (in.format == "dshow" || in.format == "v4l2");
+    auto ff = std::make_unique<FfMessages>();     // FFmpeg's messages until the input is open and decoding
     const AVInputFormat* ifmt = in.format.empty() ? nullptr : av_find_input_format(in.format.c_str());
     if (!in.format.empty() && !ifmt) { log("ERROR: FFmpeg has no \"" + in.format + "\" input"); return false; }
     AVDictionary* opts = nullptr;
@@ -181,16 +332,25 @@ bool Capture::session(const CaptureInput& in, const FrameFn& frame, const LogFn&
     std::string name = in.format.empty() ? in.url : in.format + " \"" + in.url + "\"";
     if (r < 0) {
         P.fmt = nullptr;
-        if (!stop_ && !quiet) log(std::string(in.reconnect ? "Stream: " : "ERROR: ") + "could not open " + name + ": " + av_err(r));
+        if (!stop_ && !quiet)
+            log(std::string(in.reconnect ? "Stream: " : last ? "ERROR: " : "[capture] ") + "could not open " + (camera ? "camera " : "") + name + ": " +
+                av_err(r) + (camera ? camera_help(in, *ff) : ff->m.empty() ? std::string() : " -- FFmpeg: " + ff->text()));
         return false;
     }
+    opened_ = true;
     avformat_find_stream_info(P.fmt, nullptr);
     std::string err;
     P.main.video = in.video;
     P.main.chain = in.filter;
     P.main.si = av_find_best_stream(P.fmt, in.video ? AVMEDIA_TYPE_VIDEO : AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
-    if (P.main.si < 0) { log(std::string("ERROR: no ") + (in.video ? "video" : "audio") + " in " + name); return false; }
-    if (!open_decoder(P.main, P.fmt, err, in.reconnect)) { log("ERROR: " + name + ": " + err); return false; }
+    if (P.main.si < 0) {
+        log(std::string("ERROR: no ") + (in.video ? "video" : "audio") + " in " + name + (camera ? camera_help(in, *ff) : std::string()));
+        return false;
+    }
+    if (!open_decoder(P.main, P.fmt, err, in.reconnect)) {
+        log("ERROR: " + name + ": " + err + (ff->m.empty() ? std::string() : " -- FFmpeg: " + ff->text()));
+        return false;
+    }
     if (in.with_audio && audio && in.video) {
         P.extra.video = false;
         P.extra.chain = in.audio_filter;
@@ -198,6 +358,12 @@ bool Capture::session(const CaptureInput& in, const FrameFn& frame, const LogFn&
         if (P.extra.si < 0) log("Stream: no audio in " + name);
         else if (!open_decoder(P.extra, P.fmt, err)) { log("Stream audio: " + err); P.extra.si = -1; }
     }
+    for (const auto& l : ff->m) log("[capture] FFmpeg: " + l);     // (opened: its notes in the log only)
+    ff.reset();
+    if (camera && P.main.dec)
+        log("[capture] camera gives " + std::to_string(P.main.dec->width) + "x" + std::to_string(P.main.dec->height) + " " +
+            (av_get_pix_fmt_name(P.main.dec->pix_fmt) ? av_get_pix_fmt_name(P.main.dec->pix_fmt) : "?") +
+            (P.main.dec->codec ? std::string(" (") + P.main.dec->codec->name + ")" : std::string()));
     log(std::string("Capturing ") + (in.video ? "video" : "audio") + (P.extra.si >= 0 ? " and audio" : "") + " from " + name);
     // [latency] a camera: its frame rate, and (below) every 5 s how old its frames are when
     // read -- their V4L2 timestamps (taken as each frame was captured) against the clock

@@ -21,6 +21,7 @@
 #include <QVBoxLayout>
 #include <cmath>
 #include <thread>
+#include <QSet>
 
 #include "pages.h"
 #include "style.h"
@@ -114,6 +115,7 @@ TouchListDialog::TouchListDialog(const QString& title, const QStringList& items,
 // the buttons: 4 columns for short names (frame rates, ports), fewer as they
 // get longer, one for device names; the current choice lit
 void TouchListDialog::fill(const QStringList& items, bool enabled) {
+    shown_ = items;
     auto* gl = static_cast<QGridLayout*>(grid_->layout());
     while (QLayoutItem* it = gl->takeAt(0)) {
         delete it->widget();
@@ -121,7 +123,9 @@ void TouchListDialog::fill(const QStringList& items, bool enabled) {
     }
     int longest = 0;
     for (const QString& s : items) longest = std::max(longest, (int)s.size());
-    const int cols = longest <= 8 ? 4 : longest <= 14 ? 3 : longest <= 24 ? 2 : 1;
+    bool anyDel = false;
+    for (const QString& s : items) anyDel = anyDel || (deletable && deletable(s));
+    const int cols = anyDel ? 1 : longest <= 8 ? 4 : longest <= 14 ? 3 : longest <= 24 ? 2 : 1;
     gl->setSpacing(ui.px(8));
     gl->setContentsMargins(0, ui.px(4), 0, 0);
     for (int i = 0; i < items.size(); i++) {
@@ -137,6 +141,19 @@ void TouchListDialog::fill(const QStringList& items, bool enabled) {
             accept();
         });
         gl->addWidget(b, i / cols, i % cols);
+        if (anyDel && deletable(items[i])) {     // its own delete button, beside it
+            auto* x = new QPushButton(QString::fromUtf8("✕"));
+            x->setFocusPolicy(Qt::NoFocus);
+            x->setStyleSheet(QString("min-height: %1px; min-width: %1px;").arg(ui.px(56)));
+            x->setEnabled(enabled);
+            connect(x, &QPushButton::clicked, this, [this, v = items[i]] {
+                if (onDelete) onDelete(v);
+                QStringList l = shown_;
+                l.removeAll(v);
+                QTimer::singleShot(0, this, [this, l] { fill(l); });    // (not inside this button's own click)
+            });
+            gl->addWidget(x, i, 1);
+        }
     }
     for (int c = 0; c < 4; c++) gl->setColumnStretch(c, c < cols ? 1 : 0);
     gl->setRowStretch(gl->rowCount(), 1);     // the buttons at the top
@@ -196,6 +213,7 @@ void Picker::showText() {
 
 void Picker::pick() {
     TouchListDialog d(title_, itemsFn_ ? QStringList() : items_, value_, this, itemsFn_);
+    prepare(d);
     if (d.exec() && !d.result().isEmpty() && d.result() != value_) {
         setValue(d.result());
         emit changed(value_);
@@ -590,6 +608,11 @@ static QList<std::tuple<QString, QString, bool>> discoverHpsdr() {
     return found.values();
 }
 
+// Plutos by IP address: those saved (the radio list's "Add Pluto IP"), shared by RX and TX
+static const QString ADD_PLUTO = QString::fromUtf8("+ Add Pluto IP…");
+static QString plutoLabel(const QString& ip) { return "PlutoSDR (IP " + ip + ")"; }
+static QStringList savedPlutos() { return settings().value("pluto_ips").toStringList(); }
+
 static QStringList findRadios(bool rx, QMap<QString, QPair<QString, QString>>* meaning) {
     using Fn = int (*)(int, char*, int);
     static QLibrary lib(avmDir() + "/c++/avm");
@@ -609,18 +632,30 @@ static QStringList findRadios(bool rx, QMap<QString, QPair<QString, QString>>* m
         }
         // a Pluto shows twice on Linux (USB and its network address over the same
         // cable): the IP one only. Windows' search finds no network ones: the USB one then
-        if (!plutoIp) {
+        bool usbNet = false;
+        for (const QStringList& f : found) usbNet = usbNet || (f[0] == "pluto" && f.value(2).startsWith("ip:192.168.2."));
+        if (!usbNet) {
             // ... and a Pluto at its usual address answering, though not found (no
             // network search on Windows; or no USB driver there): offered by IP too
             QTcpSocket s;
             s.connectToHost("192.168.2.1", 30431);           // (its IIO server's port)
             if (s.waitForConnected(400)) {
                 found << QStringList{"pluto", "PlutoSDR (IP 192.168.2.1)", "ip:192.168.2.1"};
-                plutoIp = true;
+                usbNet = true;
             }
         }
+        (void)plutoIp;
+        // the saved Plutos
+        for (const QString& ip : savedPlutos()) {
+            bool have = false;
+            for (const QStringList& f : found) have = have || (f[0] == "pluto" && f.value(2) == "ip:" + ip);
+            if (!have) found << QStringList{"pluto", plutoLabel(ip), "ip:" + ip};
+        }
+        QSet<QString> seen;
         for (const QStringList& f : found) {
-            if (f[0] == "pluto" && f.value(2).startsWith("usb:") && plutoIp) continue;
+            if (f[0] == "pluto" && f.value(2).startsWith("usb:") && usbNet) continue;
+            if (seen.contains(f[1])) continue;
+            seen.insert(f[1]);
             labels << f[1];
             (*meaning)[f[1]] = {f[0], f.value(2)};
         }
@@ -639,6 +674,7 @@ static QStringList findRadios(bool rx, QMap<QString, QPair<QString, QString>>* m
     if (labels.isEmpty() && !fn) labels << "(radio search unavailable -- AVM library too old)";
     labels << RadioPicker::VIRTUAL_LABEL;
     (*meaning)[RadioPicker::VIRTUAL_LABEL] = {"virtual", ""};
+    labels << ADD_PLUTO;
     return labels;
 }
 
@@ -655,13 +691,47 @@ RadioPicker::RadioPicker(const QString& title, bool rx, const QString& driver, c
     setItemsFn(search);
     setValue(driver_);
     connect(this, &Picker::changed, this, [this, meaning](const QString& label) {
+        if (label == ADD_PLUTO) { setValue(driver_); addPlutoIp(); return; }
         auto it = meaning->find(label);
         if (it == meaning->end()) { setValue(driver_); return; }   // "(no radios...)": keep the old one
+        if (it->first == "pluto" && it->second.startsWith("ip:")) {     // a Pluto by address: kept in the list
+            QStringList l = savedPlutos();
+            const QString ip = it->second.mid(3);
+            if (!l.contains(ip) && it->second != "ip:192.168.2.1") { l << ip; settings().setValue("pluto_ips", l); }
+        }
         driver_ = it->first;
         uri_ = it->second;
         setValue(driver_);
         emit radioChanged(driver_, uri_);
     });
+}
+
+// the list's Pluto rows: the saved ones deletable
+void RadioPicker::prepare(TouchListDialog& d) {
+    d.deletable = [](const QString& label) {
+        for (const QString& ip : savedPlutos()) if (label == plutoLabel(ip)) return true;
+        return false;
+    };
+    d.onDelete = [](const QString& label) {
+        QStringList l = savedPlutos();
+        for (const QString& ip : savedPlutos()) if (label == plutoLabel(ip)) l.removeAll(ip);
+        settings().setValue("pluto_ips", l);
+    };
+}
+
+// "Add Pluto IP": typed in, saved, and chosen
+void RadioPicker::addPlutoIp() {
+    KeyboardDialog k("Pluto IP address (or name)", QString(), 40, this);
+    if (!k.exec()) return;
+    QString ip = k.text().trimmed().toLower();
+    ip.remove(QRegularExpression("^(ip:|https?://)")).remove(QRegularExpression("[/\\s].*$"));
+    if (ip.isEmpty()) return;
+    QStringList l = savedPlutos();
+    if (!l.contains(ip)) { l << ip; settings().setValue("pluto_ips", l); }
+    driver_ = "pluto";
+    uri_ = "ip:" + ip;
+    setValue(driver_);
+    emit radioChanged(driver_, uri_);
 }
 
 QString RadioPicker::shown(const QString&) const {
